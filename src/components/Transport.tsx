@@ -10,22 +10,26 @@ import { BPM_MAX, BPM_MIN, clampBpm, useLibrary } from "@/store/library";
 import { usePlaybackView } from "@/store/playback";
 import { isAppleMobile, unlockAudio } from "@/store/runtime";
 import { useSettings } from "@/store/settings";
+import { cancelPendingAction, runAfterUnlock } from "@/lib/playbackActions";
 import { cn } from "@/lib/utils";
 
 /** 재생과 조작은 버튼에서 오디오를 깨운 뒤 실행한다 (모바일 자동재생 정책) */
 export async function playOrPause(engine: PlaybackEngine) {
   if (engine.getStatus() === "playing") {
+    cancelPendingAction(engine);
     engine.pause();
     return;
   }
-  await unlockAudio();
-  engine.play();
+  await runAfterUnlock(engine, unlockAudio, () => {
+    if (engine.getStatus() !== "playing") engine.play();
+  });
 }
 
 export async function stepBy(engine: PlaybackEngine, dir: 1 | -1) {
-  await unlockAudio();
-  if (dir === 1) engine.stepForward();
-  else engine.stepBackward();
+  await runAfterUnlock(engine, unlockAudio, () => {
+    if (dir === 1) engine.stepForward();
+    else engine.stepBackward();
+  });
 }
 
 const iconBtn =
@@ -55,7 +59,16 @@ export function Transport({ engine, tempoUnit }: { engine: PlaybackEngine; tempo
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
         <div className="flex w-full items-center gap-2 sm:w-auto">
-          <button type="button" className={iconBtn} onClick={() => engine.stop()} aria-label="정지 (처음으로)" title="정지 (Esc)">
+          <button
+            type="button"
+            className={iconBtn}
+            onClick={() => {
+              cancelPendingAction(engine);
+              engine.stop();
+            }}
+            aria-label="정지 (처음으로)"
+            title="정지 (Esc)"
+          >
             <Square className="size-4" fill="currentColor" />
           </button>
           <button type="button" className={iconBtn} onClick={() => stepBy(engine, -1)} aria-label="이전 박으로" title="이전 박 (←)">
@@ -102,8 +115,13 @@ function Tempo({
 
   const commit = () => {
     const n = Number(draft);
-    if (Number.isFinite(n) && n > 0) onChange(clampBpm(n));
-    else setDraft(String(bpm));
+    if (Number.isFinite(n) && n > 0) {
+      const clamped = clampBpm(n);
+      onChange(clamped);
+      setDraft(String(clamped));
+    } else {
+      setDraft(String(bpm));
+    }
   };
 
   return (

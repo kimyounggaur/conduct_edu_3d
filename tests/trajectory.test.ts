@@ -34,12 +34,15 @@ describe("궤적: 연속성과 속도 (검증 c)", () => {
         const pp = preparePattern(p, { articulation: a });
         for (let k = 0; k < pp.n; k++) {
           let prev = sampleBeat(pp, k, 0);
+          let maxStep = 0;
           for (let j = 1; j <= 2000; j++) {
             const cur = sampleBeat(pp, k, j / 2000);
-            // 한 박에 2000등분 → 한 칸 이동이 0.01(화면의 1%)을 넘지 않는다
-            expect(d(prev, cur)).toBeLessThan(0.01);
+            const step = d(prev, cur);
+            if (step > maxStep) maxStep = step;
             prev = cur;
           }
+          // 한 박에 2000등분 → 한 칸 이동이 0.01(화면의 1%)을 넘지 않는다
+          expect(maxStep).toBeLessThan(0.01);
         }
       }
   });

@@ -113,18 +113,20 @@ export class WebAudioRuntime implements AudioClock, ClickSink {
       this.master.gain.value = this.sound === "off" ? 0 : this.volume;
       this.master.connect(this.ctx.destination);
     }
+    if (this.ctx.state === "running") return;
     // 아주 짧은 무음을 한 번 재생하면 iOS에서 오디오가 확실히 깨어난다
     const silent = this.ctx.createBuffer(1, 1, this.ctx.sampleRate);
     const src = this.ctx.createBufferSource();
     src.buffer = silent;
     src.connect(this.ctx.destination);
     src.start(0);
-    if (this.ctx.state !== "running") {
-      try {
-        await this.ctx.resume();
-      } catch {
-        /* 사용자가 다시 누르면 재시도 */
-      }
+    try {
+      await Promise.race([
+        this.ctx.resume(),
+        new Promise<void>((resolve) => setTimeout(resolve, 300)),
+      ]);
+    } catch {
+      /* 사용자가 다시 누르면 재시도 */
     }
   }
 

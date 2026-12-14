@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { getPattern } from "@/engine/patterns";
-import { PlaybackEngine, STEP_ANIM_SEC } from "@/engine/playback";
+import { FLASH_SEC, PlaybackEngine, STEP_ANIM_SEC, type BeatInfo } from "@/engine/playback";
 import type { ClickKind } from "@/engine/scheduler";
 import { buildTimeline } from "@/engine/timeline";
 import type { Exercise } from "@/engine/types";
@@ -242,5 +242,138 @@ describe("타임라인과 엔진의 시각이 같다", () => {
     const got = r.heard().map((c) => c.time);
     const origin = got[0] - expected[0];
     expect(got.map((t) => t - origin)).toEqual(expected.map((t) => expect.closeTo(t, 9)));
+  });
+});
+
+describe("회귀 테스트: 플래시 수명·경계 클릭·상태 전환", () => {
+  it("한 박씩 보기 완료 후 플래시는 벽시계 기준으로만 빛나고 FLASH_SEC 뒤 멈춘다", () => {
+    const r = rig();
+    load(r.engine, exercise({ countIn: 0, bars: 2 }));
+    r.engine.stepForward();
+    r.advance(STEP_ANIM_SEC + 0.001);
+    const f0 = r.engine.frame()!;
+    expect(f0.stepping).toBe(false);
+    expect(f0.flashAge).not.toBeNull();
+    expect(f0.flashAge!).toBeGreaterThanOrEqual(0);
+    expect(f0.flashAge!).toBeLessThan(0.02);
+    expect(r.engine.isAnimating()).toBe(true);
+
+    r.advance(0.05);
+    const f1 = r.engine.frame()!;
+    expect(f1.flashAge!).toBeCloseTo(f0.flashAge! + 0.05, 6);
+    expect(r.engine.isAnimating()).toBe(true);
+
+    r.advance(FLASH_SEC);
+    const f2 = r.engine.frame()!;
+    expect(f2.flashAge).toBeNull();
+    expect(r.engine.isAnimating()).toBe(false);
+  });
+
+  it("박점 직후 일시정지하면 남은 플래시 시간만 애니메이션하고, 박점에서 지난 뒤 멈추면 즉시 멈춘다", () => {
+    const r = rig(0.03);
+    load(r.engine, exercise({ tempo: { bpm: 60, unit: "♩" }, bars: 0 }));
+    r.engine.play();
+    // 1박 시각은 τ = 2.5 (latency 0.03 + START_DELAY 0.06 → now = 2.62이면 τ ≈ 2.53)
+    r.advance(2.62);
+    r.engine.pause();
+    expect(r.engine.isAnimating()).toBe(true);
+    const f0 = r.engine.frame()!;
+    expect(f0.flashAge).not.toBeNull();
+    expect(f0.flashAge!).toBeLessThan(FLASH_SEC);
+
+    r.advance(0.04);
+    expect(r.engine.isAnimating()).toBe(true);
+
+    r.advance(FLASH_SEC);
+    expect(r.engine.frame()!.flashAge).toBeNull();
+    expect(r.engine.isAnimating()).toBe(false);
+
+    // 충분히 시간이 지난 뒤 일시정지하면 플래시 없이 즉시 멈춘다
+    r.engine.play();
+    r.advance(0.4);
+    r.engine.pause();
+    expect(r.engine.isAnimating()).toBe(false);
+    expect(r.engine.frame()!.flashAge).toBeNull();
+  });
+
+  it("tick 경계가 클릭 시각 직후(+5e-7)에 걸려도 클릭이 중복 예약되지 않는다", () => {
+    let now = 0;
+    const timer: { fn: (() => void) | null } = { fn: null };
+    const scheduled: Array<{ time: number; kind: ClickKind; cancelled: boolean }> = [];
+    const engine = new PlaybackEngine({
+      clock: { now: () => now, outputNow: () => now },
+      sink: {
+        schedule: (time, kind) => scheduled.push({ time, kind, cancelled: false }),
+        cancelFrom: (time) => {
+          for (const s of scheduled) if (s.time >= time) s.cancelled = true;
+        },
+      },
+      timer: {
+        start: (cb) => {
+          timer.fn = cb;
+        },
+        stop: () => {
+          timer.fn = null;
+        },
+      },
+      wallNow: () => now,
+    });
+    engine.load(
+      getPattern("FOUR"),
+      exercise({ tempo: { bpm: 60, unit: "♩" }, bars: 0, readyHoldSec: 0, prep: "none" }),
+    );
+    // origin = 0.06, beat 1(τ=0)은 play()에서 예약됨. beat 2(τ=1) 경계 테스트:
+    // now = 0.94 + 5e-7 → horizon = 0.94 + 5e-7 + 0.12 - 0.06 = 1.0 + 5e-7
+    engine.play();
+    now = 0.94 + 5e-7;
+    timer.fn?.();
+    now = 0.965;
+    timer.fn?.();
+    const beat2Clicks = scheduled.filter((s) => !s.cancelled && Math.abs(s.time - 1.06) < 0.01);
+    expect(beat2Clicks).toHaveLength(1);
+  });
+
+  it("재생 중이나 한 박씩 보기 도중 load()하면 stopped 상태·준비 박 표시로 즉시 초기화된다", () => {
+    const r = rig();
+    const beats: BeatInfo[] = [];
+    r.engine.onBeat((info) => beats.push(info));
+
+    load(r.engine, exercise({ tempo: { bpm: 120, unit: "♩" }, bars: 0 }));
+    r.engine.play();
+    r.advance(2.5);
+    expect(r.engine.getStatus()).toBe("playing");
+
+    r.engine.load(getPattern("THREE"), exercise({ patternId: "THREE", bars: 2 }));
+    expect(r.engine.getStatus()).toBe("stopped");
+    expect(r.engine.tau()).toBe(0);
+    expect(beats.at(-1)?.kind).toBe("ready");
+    const pending = r.scheduled.filter((s) => s.time > r.now && !s.cancelled);
+    expect(pending).toHaveLength(0);
+
+    // 한 박씩 보기 진행 중 load()해도 stepping이 해제된다
+    r.engine.stepForward();
+    r.advance(0.4);
+    expect(r.engine.isStepping()).toBe(true);
+    r.engine.load(getPattern("TWO"), exercise({ patternId: "TWO", bars: 2 }));
+    expect(r.engine.getStatus()).toBe("stopped");
+    expect(r.engine.isStepping()).toBe(false);
+    expect(r.engine.frame()!.stepping).toBe(false);
+  });
+
+  it("재생 중 setExercise 후 setStyle을 바꾸고 stop()해도 새 스타일이 유지된다", () => {
+    const r = rig();
+    load(r.engine, exercise({ countIn: 0, bars: 0 }));
+    r.engine.play();
+    r.advance(2.0);
+    r.engine.setExercise(exercise({ countIn: 1, bars: 2 }));
+    r.engine.setStyle({ articulation: "staccato", size: 1.2, reboundScale: 1 });
+    r.engine.stop();
+    expect(r.engine.getPrepared()!.style).toEqual({ articulation: "staccato", size: 1.2, reboundScale: 1 });
+
+    // 이어서 재생하면 pendingExercise(countIn: 1)와 새 스타일이 함께 적용된다
+    r.engine.play();
+    r.advance(6.0);
+    expect(r.engine.getPrepared()!.style).toEqual({ articulation: "staccato", size: 1.2, reboundScale: 1 });
+    expect(r.heard().length).toBeGreaterThanOrEqual(4);
   });
 });

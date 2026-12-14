@@ -17,6 +17,7 @@ import { Transport, playOrPause, stepBy } from "@/components/Transport";
 import { FINITE_BARS, useLibrary } from "@/store/library";
 import { getRuntime, type PlaybackRuntime } from "@/store/runtime";
 import { useSettings } from "@/store/settings";
+import { cancelPendingAction } from "@/lib/playbackActions";
 import { readRequestedPattern } from "@/lib/requestedPattern";
 
 export function libraryExercise(pattern: PatternDef, bpm: number, countIn: 0 | 1 | 2, loop: boolean): Exercise {
@@ -112,6 +113,15 @@ export function LibraryScreen() {
     rt?.engine.setVisualOffset(settings.audioOffsetMs / 1000);
   }, [rt, settings.audioOffsetMs]);
 
+  // 연습 화면을 벗어날 때(홈으로 이동 등) 재생과 메트로놈 소리를 멈춘다
+  useEffect(() => {
+    if (!rt) return;
+    return () => {
+      cancelPendingAction(rt.engine);
+      rt.engine.stop();
+    };
+  }, [rt]);
+
   useShortcuts(rt);
 
   return (
@@ -175,6 +185,7 @@ function useShortcuts(rt: PlaybackRuntime | null) {
           void playOrPause(engine);
           break;
         case "Escape":
+          cancelPendingAction(engine);
           engine.stop();
           break;
         case "ArrowUp":

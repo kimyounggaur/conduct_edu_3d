@@ -2,7 +2,7 @@
  * 입체 손 (src/render3d): 지휘봉 끝·검지 끝이 궤적 점에 정확히 놓이는지, 화면 위치가 2D와 같은지
  */
 import { describe, expect, it } from "vitest";
-import { Matrix4, OrthographicCamera, Vector3 } from "three";
+import { BufferGeometry, Matrix4, OrthographicCamera, Vector3 } from "three";
 import { buildRig } from "@/render3d/handPose";
 import { HAND_CELL, handGeometry, handGeometryAsync } from "@/render3d/handGeometry";
 import { FINGER_HAND_OFFSET, HAND_OFFSET, alignFrames, configureCamera, placeHand } from "@/render3d/HandRenderer";
@@ -146,5 +146,24 @@ describe("입체 손 모양 (부드러운 한 덩어리)", () => {
     const sliced = await handGeometryAsync(rig, HAND_CELL);
     expect(sliced.getAttribute("position").count).toBe(sync.getAttribute("position").count);
     expect(sliced.getIndex()!.count).toBe(sync.getIndex()!.count);
+    sync.dispose();
+    sliced.dispose();
+  });
+
+  it("handGeometryAsync를 여러 번 호출해도 독립적인 BufferGeometry를 돌려준다", async () => {
+    const rig = buildRig("grip");
+    const g1: BufferGeometry = await handGeometryAsync(rig, HAND_CELL);
+    const g2: BufferGeometry = await handGeometryAsync(rig, HAND_CELL);
+    expect(g1).not.toBe(g2);
+
+    let disposedG2 = false;
+    g2.addEventListener("dispose", () => {
+      disposedG2 = true;
+    });
+    g1.dispose();
+    expect(disposedG2).toBe(false);
+    expect(g2.getAttribute("position").count).toBe(g1.getAttribute("position").count);
+    expect(g2.getIndex()!.count).toBeGreaterThan(0);
+    g2.dispose();
   });
 });

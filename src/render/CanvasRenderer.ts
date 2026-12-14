@@ -111,7 +111,7 @@ export class CanvasRenderer {
 
     const color = tipColor(frame);
     drawTrail(ctx, this.tf, frame.tau, this.opts.trailMs / 1000, positionAt, color);
-    drawFlash(ctx, this.tf, frame.tau, frame.lastIctus);
+    drawFlash(ctx, this.tf, frame.flashAge, frame.lastIctus);
     if (hand) drawBaton(ctx, this.tf, frame.pos, this.opts.baton, color);
   }
 

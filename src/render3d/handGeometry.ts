@@ -17,18 +17,26 @@ import { polygonizeSteps, runSliced, type MeshData, type V3 } from "./sdf";
 /** 표면 격자 간격(cm). 화면에서 손은 수십 픽셀이라 0.3cm면 충분히 매끈하다 */
 export const HAND_CELL = 0.3;
 
-const cache = new Map<string, Promise<BufferGeometry>>();
+interface CachedHandMesh {
+  mesh: MeshData;
+  colors: Float32Array;
+}
+
+const meshCache = new Map<string, Promise<CachedHandMesh>>();
 
 /** 손 메시 만들기. 계산을 잘게 나눠 돌리므로 재생 중에 불러도 화면·소리가 끊기지 않는다 */
 export function handGeometryAsync(rig: HandRig, cell = HAND_CELL): Promise<BufferGeometry> {
   const key = `${rig.pose}|${cell}`;
-  let hit = cache.get(key);
+  let hit = meshCache.get(key);
   if (!hit) {
-    hit = runSliced(polygonizeSteps(rig.primitives, cell)).then((mesh) => toGeometry(rig, mesh));
-    cache.set(key, hit);
-    hit.catch(() => cache.delete(key));
+    hit = runSliced(polygonizeSteps(rig.primitives, cell)).then((mesh) => ({
+      mesh,
+      colors: computeColors(rig, mesh),
+    }));
+    meshCache.set(key, hit);
+    hit.catch(() => meshCache.delete(key));
   }
-  return hit;
+  return hit.then(buildGeometry);
 }
 
 /** 한 번에 만들기 (테스트·도구용) */
@@ -36,11 +44,13 @@ export function handGeometry(rig: HandRig, cell = HAND_CELL): BufferGeometry {
   const gen = polygonizeSteps(rig.primitives, cell);
   for (;;) {
     const r = gen.next();
-    if (r.done) return toGeometry(rig, r.value);
+    if (r.done) {
+      return buildGeometry({ mesh: r.value, colors: computeColors(rig, r.value) });
+    }
   }
 }
 
-function toGeometry(rig: HandRig, mesh: MeshData): BufferGeometry {
+function computeColors(rig: HandRig, mesh: MeshData): Float32Array {
   // 아래팔은 손목에서 멀어질수록 투명하게 (2D 화면의 옅은 팔 선과 같은 역할)
   const n = mesh.positions.length / 3;
   const color = new Float32Array(n * 4);
@@ -51,10 +61,14 @@ function toGeometry(rig: HandRig, mesh: MeshData): BufferGeometry {
     const fade = 1 - t * t * (3 - 2 * t);
     color.set([1, 1, 1, fade], i * 4);
   }
+  return color;
+}
+
+function buildGeometry({ mesh, colors }: CachedHandMesh): BufferGeometry {
   const g = new BufferGeometry();
   g.setAttribute("position", new BufferAttribute(mesh.positions, 3));
   g.setAttribute("normal", new BufferAttribute(mesh.normals, 3));
-  g.setAttribute("color", new BufferAttribute(color, 4));
+  g.setAttribute("color", new BufferAttribute(colors, 4));
   g.setIndex(new BufferAttribute(mesh.indices, 1));
   g.computeBoundingSphere();
   return g;

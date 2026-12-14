@@ -4,10 +4,13 @@ import { accentColor } from "@/lib/palette";
 import { toScreen, type ViewTransform } from "../transform";
 import { numberRadius } from "./ghost";
 
-export function drawFlash(ctx: CanvasRenderingContext2D, tf: ViewTransform, tau: number, ictus: IctusInfo | null): void {
-  if (!ictus) return;
-  const age = tau - ictus.t;
-  if (age < 0 || age > FLASH_SEC) return;
+export function drawFlash(
+  ctx: CanvasRenderingContext2D,
+  tf: ViewTransform,
+  age: number | null,
+  ictus: IctusInfo | null,
+): void {
+  if (!ictus || age === null || age < 0 || age > FLASH_SEC) return;
   const p = age / FLASH_SEC;
   const [x, y] = toScreen(tf, ictus.point);
   const base = numberRadius(tf) * (ictus.sub ? 1.0 : 1.6);

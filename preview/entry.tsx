@@ -10,20 +10,21 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { hashPath } from "./shims/navigation";
 
 function App() {
-  const [path, setPath] = useState(hashPath());
+  const [hash, setHash] = useState(() => window.location.hash);
   useEffect(() => {
     const update = () => {
-      const next = hashPath();
-      setPath((prev) => {
-        if (prev !== next) window.scrollTo(0, 0);
+      const next = window.location.hash;
+      setHash((prev) => {
+        if (hashPath(prev) !== hashPath(next)) window.scrollTo(0, 0);
         return next;
       });
     };
     window.addEventListener("hashchange", update);
     return () => window.removeEventListener("hashchange", update);
   }, []);
+  const path = hashPath(hash);
   // 패턴을 바꾸며 들어오면(#library-three) 화면을 새로 만들어 그 패턴을 읽게 한다
-  const key = path.startsWith("/library") ? window.location.hash : "home";
+  const key = path.startsWith("/library") ? hash : "home";
   return (
     <TooltipProvider delayDuration={400}>
       {path.startsWith("/library") ? <LibraryScreen key={key} /> : <Home />}

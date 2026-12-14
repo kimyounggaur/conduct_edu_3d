@@ -3,8 +3,8 @@
  */
 import { useEffect, useState } from "react";
 
-export function hashPath(): string {
-  const h = window.location.hash.replace(/^#/, "");
+export function hashPath(hash?: string): string {
+  const h = (hash ?? window.location.hash).replace(/^#/, "");
   return h === "library" || h.startsWith("library-") ? "/library" : "/";
 }
 

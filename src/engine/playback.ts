@@ -32,6 +32,8 @@ export interface FrameState {
   pos: Vec3;
   /** 가장 최근에 지난 박점 (플래시용) */
   lastIctus: IctusInfo | null;
+  /** 박점 플래시 경과 시간(초). 표시 중이 아니면 null */
+  flashAge: number | null;
   /** 한 박씩 보기 애니메이션 중인지 */
   stepping: boolean;
   atEnd: boolean;
@@ -112,6 +114,7 @@ export class PlaybackEngine {
   private scheduledUntil = 0;
   private atEnd = false;
   private anim: { from: number; to: number; start: number; kind: ClickKind | null } | null = null;
+  private pausedFlash: { wallStart: number; baseAge: number; ictus: IctusInfo } | null = null;
   private visualOffsetSec = 0;
   private listeners = new Set<() => void>();
   private beatListeners = new Set<(info: BeatInfo) => void>();
@@ -126,6 +129,9 @@ export class PlaybackEngine {
   /** 패턴·연습을 바꾼다. 재생 중이면 멈추고 준비 자세로 돌아간다 */
   load(pattern: PatternDef, exercise: Exercise): void {
     this.halt();
+    this.anim = null;
+    this.pausedFlash = null;
+    this.status = "stopped";
     this.pattern = pattern;
     this.exercise = exercise;
     this.pendingExercise = null;
@@ -134,7 +140,9 @@ export class PlaybackEngine {
     this.resetTrack();
     this.frozenTau = 0;
     this.atEnd = false;
+    this.lastBeatKey = -1;
     this.emit();
+    this.emitBeat(true);
   }
 
   /** 연습 설정(루프·카운트인 등)을 바꾼다. 재생 중이면 다음 재생부터 적용 */
@@ -146,14 +154,18 @@ export class PlaybackEngine {
     }
     this.exercise = exercise;
     this.resetTrack();
+    this.pausedFlash = null;
     this.frozenTau = 0;
     this.atEnd = false;
+    this.lastBeatKey = -1;
     this.emit();
+    this.emitBeat(true);
   }
 
   setStyle(style: ExerciseStyle): void {
     if (!this.pattern || !this.exercise) return;
     this.exercise = { ...this.exercise, style };
+    if (this.pendingExercise) this.pendingExercise = { ...this.pendingExercise, style };
     this.prepared = preparePattern(this.pattern, style);
     this.emit();
   }
@@ -210,6 +222,7 @@ export class PlaybackEngine {
   play(): void {
     if (!this.track || this.status === "playing") return;
     this.finishAnim("interrupt");
+    this.pausedFlash = null;
     if (this.status === "stopped") {
       this.applyPending();
       if (this.atEnd || this.frozenTau > 0) this.resetTrack();
@@ -231,6 +244,10 @@ export class PlaybackEngine {
   pause(): void {
     if (this.status !== "playing") return;
     const tau = this.tau();
+    const last = this.track ? this.lastIctusAt(tau) : null;
+    const age = last ? tau - last.t : -1;
+    this.pausedFlash =
+      last && age >= 0 && age < FLASH_SEC ? { wallStart: this.wallNow(), baseAge: age, ictus: last } : null;
     this.halt();
     this.status = "paused";
     this.frozenTau = tau;
@@ -246,11 +263,13 @@ export class PlaybackEngine {
   stop(): void {
     this.halt();
     this.anim = null;
+    this.pausedFlash = null;
     this.status = "stopped";
     this.applyPending();
     this.resetTrack();
     this.frozenTau = 0;
     this.atEnd = false;
+    this.lastBeatKey = -1;
     this.emit();
     this.emitBeat(true);
   }
@@ -298,13 +317,16 @@ export class PlaybackEngine {
     const tau = this.tau();
     const step = this.track.stepAt(Math.max(0, tau));
     const phase = step.dur > 0 && Number.isFinite(step.dur) ? Math.min(1, (tau - step.t) / step.dur) : 0;
+    const lastIctus = this.lastIctusAt(tau);
+    const flashAge = this.currentFlashAge(tau, lastIctus);
     const frame: FrameState = {
       status: this.status,
       tau,
       step,
       phase,
       pos: this.positionAt(tau),
-      lastIctus: this.lastIctusAt(tau),
+      lastIctus,
+      flashAge,
       stepping: !!this.anim,
       atEnd: this.atEnd,
     };
@@ -315,8 +337,13 @@ export class PlaybackEngine {
   /** 계속 다시 그려야 하는 상태인지 (재생 중·한 박씩 보기·플래시) */
   isAnimating(): boolean {
     if (this.status === "playing" || this.anim) return true;
-    const last = this.track ? this.lastIctusAt(this.frozenTau) : null;
-    return !!last && this.frozenTau - last.t < FLASH_SEC;
+    if (!this.pausedFlash) return false;
+    const age = this.pausedFlash.baseAge + (this.wallNow() - this.pausedFlash.wallStart);
+    if (age >= FLASH_SEC) {
+      this.pausedFlash = null;
+      return false;
+    }
+    return true;
   }
 
   dispose(): void {
@@ -391,7 +418,7 @@ export class PlaybackEngine {
     const steps = track.steps;
     for (; idx < steps.length && steps[idx].t < horizon; idx++) {
       for (const c of clicksOf(steps[idx])) {
-        if (c.tau < this.scheduledUntil - EPS || c.tau >= horizon) continue;
+        if (c.tau < this.scheduledUntil || c.tau >= horizon) continue;
         if (c.tau <= this.resumeTau + EPS && this.resumeTau > 0) continue; // 재개 지점의 박은 이미 났다
         const when = this.origin + c.tau;
         if (when < now - 0.005) continue; // 늦은 클릭은 버린다 (탭이 잠들었다 깨어난 경우 등)
@@ -409,11 +436,27 @@ export class PlaybackEngine {
     const tau = this.tau();
     if (tau >= end.t) {
       this.halt();
+      this.pausedFlash = null;
       this.status = "stopped";
       this.frozenTau = end.t;
       this.atEnd = true;
       this.emit();
     }
+  }
+
+  private currentFlashAge(tau: number, lastIctus: IctusInfo | null): number | null {
+    if (this.status === "playing" || this.anim) {
+      if (!lastIctus) return null;
+      const age = tau - lastIctus.t;
+      return age >= 0 && age <= FLASH_SEC ? age : null;
+    }
+    if (!this.pausedFlash) return null;
+    const age = this.pausedFlash.baseAge + (this.wallNow() - this.pausedFlash.wallStart);
+    if (age < 0 || age > FLASH_SEC) {
+      this.pausedFlash = null;
+      return null;
+    }
+    return age;
   }
 
   private lastIctusAt(tau: number): IctusInfo | null {
@@ -438,6 +481,7 @@ export class PlaybackEngine {
     if (!this.track) return;
     if (this.status === "playing") this.pause();
     this.finishAnim("jump");
+    this.pausedFlash = null;
     if (this.status === "stopped") {
       if (this.atEnd) return dir === 1 ? undefined : this.stepFromEnd();
       this.status = "paused";
@@ -461,6 +505,7 @@ export class PlaybackEngine {
 
   private stepFromEnd(): void {
     // 끝난 상태에서 ◁: 마지막 박점으로 되돌아간다
+    this.pausedFlash = null;
     this.status = "paused";
     this.atEnd = false;
     const target = this.prevIctus(this.frozenTau);
@@ -481,7 +526,13 @@ export class PlaybackEngine {
     const current = this.tau();
     this.anim = null;
     this.frozenTau = mode === "interrupt" ? current : to;
-    if (mode === "complete" && kind) this.deps.sink.schedule(this.deps.clock.now() + 0.005, kind);
+    if (mode === "complete") {
+      if (kind) this.deps.sink.schedule(this.deps.clock.now() + 0.005, kind);
+      const ictus = this.track ? this.lastIctusAt(to) : null;
+      this.pausedFlash = ictus ? { wallStart: this.wallNow(), baseAge: 0, ictus } : null;
+    } else {
+      this.pausedFlash = null;
+    }
     this.emit();
   }
 

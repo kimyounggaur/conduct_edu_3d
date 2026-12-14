@@ -224,7 +224,10 @@ export class HandRenderer {
     if (!job) {
       const rig = buildRig(pose);
       job = handGeometryAsync(rig).then(async (geo) => {
-        if (this.disposed) return;
+        if (this.disposed) {
+          geo.dispose();
+          return;
+        }
         const parts = this.makeParts(rig, geo);
         // 셰이더를 미리 (가능하면 병렬로) 준비해서 첫 프레임에 멈칫하지 않게 한다.
         // compileAsync는 숨겨 둔 물체의 재질도 준비하므로 손은 숨긴 채로 둔다
@@ -233,7 +236,10 @@ export class HandRenderer {
         } catch {
           // 미리 준비를 못 해도 첫 그리기에서 준비된다
         }
-        if (this.disposed) return;
+        if (this.disposed) {
+          parts.shaft?.geometry.dispose();
+          return;
+        }
         this.parts.set(pose, parts);
       });
       this.building.set(pose, job);

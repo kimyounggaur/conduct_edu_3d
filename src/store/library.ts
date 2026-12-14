@@ -9,7 +9,8 @@ export const BPM_MAX = 208;
 /** 루프를 끄면 재생할 마디 수 */
 export const FINITE_BARS = 4;
 
-export const clampBpm = (bpm: number) => Math.round(Math.min(BPM_MAX, Math.max(BPM_MIN, bpm)));
+export const clampBpm = (bpm: number) =>
+  Number.isNaN(bpm) ? BPM_MIN : Math.round(Math.min(BPM_MAX, Math.max(BPM_MIN, bpm)));
 
 export interface LibraryState {
   patternId: string;

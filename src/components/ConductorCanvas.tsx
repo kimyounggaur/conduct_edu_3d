@@ -51,9 +51,14 @@ export function ConductorCanvas({
     let hand: HandRenderer | null = null;
     let handState: "idle" | "loading" | "ready" | "failed" = "idle";
     let handContextOk = true;
+    let handDrawn = false;
     const poseOf = (o: RenderOptions) => (o.baton ? "grip" : "point");
 
     const loop = () => {
+      if (!alive) {
+        running = false;
+        return;
+      }
       const pp = engine.getPrepared();
       if (pp) renderer.setPattern(pp);
       const frame = engine.frame();
@@ -63,12 +68,20 @@ export function ConductorCanvas({
       // 자세(지휘봉/맨손)가 아직 준비 중이면 그동안 2D 손을 그리고, 준비되면 다시 그린다
       if (want3d && !use3d) hand!.requestPose(poseOf(o)).then(() => alive && kick(), () => {});
       renderer.draw(frame, (t) => engine.positionAt(t), !use3d);
-      if (hand && handState === "ready") hand.render(use3d && frame ? frame.pos : null, frame ? tipColor(frame) : "");
+      if (hand && handState === "ready") {
+        if (use3d && frame) {
+          hand.render(frame.pos, tipColor(frame));
+          handDrawn = true;
+        } else if (handDrawn) {
+          hand.render(null, "");
+          handDrawn = false;
+        }
+      }
       if (engine.isAnimating()) raf = requestAnimationFrame(loop);
       else running = false;
     };
     const kick = () => {
-      if (running) return;
+      if (!alive || running) return;
       running = true;
       raf = requestAnimationFrame(loop);
     };
@@ -87,6 +100,7 @@ export function ConductorCanvas({
           if (!alive) return;
           const opts = optionsRef.current;
           const h = new HandRenderer(gl, (ok) => {
+            if (!alive) return;
             handContextOk = ok;
             kick();
           });
@@ -98,6 +112,9 @@ export function ConductorCanvas({
         })
         .catch(() => {
           // WebGL을 못 쓰는 기기: 2D 손으로 계속
+          hand?.dispose();
+          hand = null;
+          handDrawn = false;
           handState = "failed";
           kick();
         });
@@ -126,6 +143,8 @@ export function ConductorCanvas({
       cancelAnimationFrame(raf);
       ro.disconnect();
       unsub();
+      kickRef.current = () => {};
+      syncHandRef.current = () => {};
       hand?.dispose();
       hand = null;
       rendererRef.current = null;
@@ -143,7 +162,12 @@ export function ConductorCanvas({
   return (
     <div ref={wrapRef} className={cn("relative overflow-hidden", className)}>
       <canvas ref={canvasRef} className="absolute inset-0 h-full w-full" role="img" aria-label={label} />
-      <canvas ref={glRef} className="pointer-events-none absolute inset-0 h-full w-full" aria-hidden="true" />
+      <canvas
+        ref={glRef}
+        className="pointer-events-none absolute inset-0 h-full w-full"
+        style={{ visibility: options.hand3d ? "visible" : "hidden" }}
+        aria-hidden="true"
+      />
       {children}
     </div>
   );
